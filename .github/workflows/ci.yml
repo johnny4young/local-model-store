@@ -24,15 +24,16 @@ jobs:
       - run: scripts/check-repository-hygiene.sh
 
   lint:
-    runs-on: ubuntu-latest
+    # Pinned Linux SwiftLint links libxml2.so.2, absent on ubuntu-26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: scripts/run-ci-swiftlint.sh
 
   unit:
-    runs-on: macos-26
-    timeout-minutes: 10
+    runs-on: ${{ vars.USE_LOCAL_MACOS_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tart-macos-26' || 'macos-26' }}
+    timeout-minutes: 15
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
@@ -40,17 +41,9 @@ jobs:
       - run: scripts/verify-ci-toolchain.sh 26 26.6
       - run: swift build -Xswiftc -warnings-as-errors
       - run: swift test --parallel -Xswiftc -warnings-as-errors
-
-  # Clients compile this package for iOS too, and macOS alone cannot show a missing declaration.
-  ios-compile:
-    runs-on: macos-26
-    timeout-minutes: 10
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: scripts/verify-ci-toolchain.sh 26 26.6
-      - run: >-
+      # Clients compile this package for iOS too, and macOS alone cannot show a missing declaration.
+      - name: Compile iOS simulator target
+        run: >-
           swift build -Xswiftc -warnings-as-errors
           --triple arm64-apple-ios17.0-simulator
           --sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)"
@@ -58,7 +51,7 @@ jobs:
 
   gate:
     if: always()
-    needs: [hygiene, lint, unit, ios-compile]
+    needs: [hygiene, lint, unit]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
