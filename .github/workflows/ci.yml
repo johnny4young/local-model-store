@@ -31,7 +31,50 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: scripts/run-ci-swiftlint.sh
 
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          if [[ -z "$files" ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s\n' "$files" | grep -qvE '^(README\.md|AGENTS\.md|CLAUDE\.md|CHANGELOG\.md|CONTRIBUTING\.md|LICENSE|SECURITY\.md|docs/.*)$'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   unit:
+    needs: [changes]
+    if: >-
+      !cancelled() && (
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' && needs.changes.outputs.code != 'false')
+      )
     runs-on: ${{ vars.USE_LOCAL_MACOS_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tart-macos-26' || 'macos-26' }}
     timeout-minutes: 15
     env:
@@ -51,14 +94,25 @@ jobs:
 
   gate:
     if: always()
-    needs: [hygiene, lint, unit]
+    needs: [hygiene, lint, changes, unit]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          HYGIENE: ${{ needs.hygiene.result }}
+          LINT: ${{ needs.lint.result }}
+          CHANGES: ${{ needs.changes.result }}
+          UNIT: ${{ needs.unit.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          echo "$RESULTS"
-          for result in $RESULTS; do
-            test "$result" = success
-          done
+          set -euo pipefail
+          echo "hygiene=$HYGIENE lint=$LINT changes=$CHANGES unit=$UNIT code=$CODE event=$EVENT_NAME"
+          test "$HYGIENE" = success
+          test "$LINT" = success
+          test "$CHANGES" = success
+          if [[ "$EVENT_NAME" == "workflow_dispatch" || ( "$EVENT_NAME" == "pull_request" && "$CODE" != "false" ) ]]; then
+            test "$UNIT" = success
+          else
+            test "$UNIT" = success -o "$UNIT" = skipped
+          fi
